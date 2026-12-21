@@ -31,8 +31,7 @@ enum Fixture {
         XCTAssertTrue(home.others.isEmpty && home.starred.isEmpty)
         let model = Workspace(api: nil)
         model.navigate(.queue)
-        model.queueChannel = "GitHub"
-        model.queueVisibility = "Private"
+        model.queueFilters = QueueFilters(query: "1.2", channel: "GitHub", visibility: "Private")
         model.select(project.id, release: detail.releases[0].id)
         XCTAssertEqual(model.tab, .releases)
         XCTAssertEqual(model.selectedRelease, detail.releases[0].id)
@@ -40,11 +39,93 @@ enum Fixture {
         model.select(nil)
         XCTAssertFalse(model.expandedProject)
         XCTAssertNil(model.selectedRelease)
-        XCTAssertEqual(model.queueChannel, "GitHub")
+        model.search()
+        XCTAssertEqual(model.destination, .queue)
+        XCTAssertEqual(model.focusSearch, 1)
+        XCTAssertEqual(model.queueFilters.channel, "GitHub")
+        model.navigate(.queue)
+        XCTAssertEqual(model.queueFilters, QueueFilters())
         model.showingJump = true
         model.jump(to: project)
         XCTAssertEqual(model.destination, .projects)
         XCTAssertEqual(model.tab, .resume)
+    }
+
+    func testQueueSearchCombinesMetadataAndLocalCalendarDays() throws {
+        let detail: Detail = try Fixture.read("detail")
+        let data = try JSONEncoder().encode(detail.releases[0])
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        json["project_name"] = detail.project.name
+        json["resolved_url"] = "https://example.org/hidden"
+        func item() throws -> QueueItem {
+            try JSONDecoder().decode(QueueItem.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+        let release = try item()
+        let day = "2024-03-10"
+        var filters = QueueFilters(
+            query: "ATLAS  1.2 review preview",
+            channel: "github",
+            visibility: "Private",
+            state: "Ready"
+        )
+        XCTAssertEqual(filters.apply(to: [release]).count, 1)
+        filters.state = "Due Today"
+        XCTAssertEqual(filters.apply(to: [release], day: day).count, 1)
+        filters.state = "Overdue"
+        XCTAssertTrue(filters.apply(to: [release], day: day).isEmpty)
+        XCTAssertEqual(filters.apply(to: [release], day: "2024-03-11").count, 1)
+        for state in ["Live", "Retired"] {
+            json["state"] = state
+            XCTAssertTrue(try filters.apply(to: [item()], day: "2024-03-11").isEmpty)
+        }
+        json["state"] = "Planned"
+        json["planned_date"] = nil
+        XCTAssertTrue(try filters.apply(to: [item()]).isEmpty)
+        filters.state = "Unscheduled"
+        XCTAssertEqual(try filters.apply(to: [item()]).count, 1)
+        XCTAssertTrue(QueueFilters(query: "hidden").apply(to: [release]).isEmpty)
+        XCTAssertTrue(QueueFilters(visibility: "Public").apply(to: [release]).isEmpty)
+    }
+
+    func testUnavailableReleaseLinkRequiresExplicitChoiceExceptForIdempotentRetry() throws {
+        let detail: Detail = try Fixture.read("detail")
+        var draft = Draft(detail.releases[0])
+        XCTAssertTrue(draft.needsRepositoryChoice(in: nil))
+        XCTAssertFalse(draft.needsRepositoryChoice(in: detail))
+        XCTAssertEqual(draft.linkedRepository(in: detail)?.label, "Source")
+        let removed = Detail(project: detail.project, notes: [], prompts: [], links: [], repositories: [],
+                             releases: [])
+        draft.values["label"] = .text("Revised")
+        draft.pending = draft.message()
+        XCTAssertFalse(draft.needsRepositoryChoice(in: removed))
+        draft.values["version"] = .text("2.0")
+        XCTAssertTrue(draft.needsRepositoryChoice(in: removed))
+        draft.values["repository_id"] = .null
+        XCTAssertFalse(draft.needsRepositoryChoice(in: removed))
+        XCTAssertEqual(draft.changed["repository_id"], .null)
+        XCTAssertEqual(draft.changed["label"], .text("Revised"))
+    }
+
+    func testRefreshKeepsLastGoodSectionsAndAppliesIndependentReads() {
+        let model = Workspace(api: nil)
+        let page = ProjectPage(items: [], total: 0)
+        var options = WorkspaceOptions()
+        options.active = 7
+        let error = URLError(.timedOut)
+        model.updateSummary(options: .success(options), releases: .failure(error),
+                            recent: .success(page), favorites: .failure(error))
+        XCTAssertEqual(model.options.active, 7)
+        XCTAssertEqual(model.unavailable, [.releases, .favorites])
+        XCTAssertTrue(model.refreshFailure?.contains("releases, favorites") == true)
+        model.updateSummary(options: .failure(error), releases: .success([]),
+                            recent: .success(page), favorites: .success(page))
+        XCTAssertEqual(model.options.active, 7)
+        XCTAssertEqual(model.unavailable, [.options])
+        model.updateSummary(options: .success(WorkspaceOptions()), releases: .success([]),
+                            recent: .success(page), favorites: .success(page))
+        XCTAssertNil(model.refreshFailure)
+        XCTAssertTrue(model.unavailable.isEmpty)
+        XCTAssertEqual(model.options.active, 0)
     }
 
     func testInactiveFilterFieldsDoNotChangeASavedView() throws {
@@ -71,6 +152,28 @@ enum Fixture {
         XCTAssertEqual(Day.activity(time, now: time.addingTimeInterval(725)), "12m ago")
         XCTAssertEqual(detail.upcoming?.state, .ready)
         XCTAssertEqual(detail.url(for: detail.releases[0])?.host, "example.org")
+    }
+
+    func testPasteGuardChecksOnlySubmittedFields() throws {
+        let detail: Detail = try Fixture.read("detail")
+        var draft = Draft(detail.project)
+        let example = "Bearer " + String(repeating: "x", count: 24)
+        draft.original["description"] = .text(example)
+        draft.values = draft.original
+        draft.values["next_action"] = .text("Review the chapter")
+        XCTAssertNil(draft.validate())
+        XCTAssertNil(draft.message().values["description"])
+        draft.values["next_action"] = .text(example)
+        XCTAssertNotNil(draft.validate())
+    }
+
+    func testComposedUnicodeChangesHaveAnIndependentReceipt() {
+        var draft = Draft(.notes, initial: ["body": .text("Café")])
+        let initial = draft.request
+        draft.values["body"] = .text("Cafe\u{301}")
+        XCTAssertNotEqual(initial, draft.request)
+        XCTAssertEqual(draft.changed["body"], .text("Cafe\u{301}"))
+        XCTAssertNotEqual(draft.changed["body"], .text("Café"))
     }
 
     func testQuickCaptureAndRetryIdentity() throws {
@@ -134,6 +237,43 @@ enum Fixture {
         XCTAssertEqual(draft.message().expected, 2)
         XCTAssertEqual(draft.changed, ["title": .null])
         XCTAssertEqual(draft.values["body"], latest["body"])
+    }
+
+    func testConfirmedUpdatePreservesClearsAndLaterEdits() throws {
+        let detail: Detail = try Fixture.read("detail")
+        var draft = Draft(detail.project)
+        draft.values["next_action"] = .text("Submitted")
+        draft.values["name"] = .text("First save")
+        draft.pending = draft.message()
+        draft.values = draft.original
+        XCTAssertTrue(draft.unsaved)
+        draft.values["name"] = .text("First save")
+        var current = draft.original
+        current["next_action"] = .text("Submitted")
+        current["name"] = .text("Later editor")
+        current["tags"] = .list(["Other"])
+        var failed = draft
+        failed.rebase(on: current, revision: draft.expected + 1, keepChanges: true)
+        XCTAssertEqual(failed.changed, ["name": .text("First save")])
+        let value = try XCTUnwrap(draft.original["next_action"])
+        draft.rebase(on: current, revision: draft.expected + 2, keepChanges: true, updateConfirmed: true)
+        XCTAssertEqual(draft.values["name"], .text("Later editor"))
+        XCTAssertEqual(draft.values["tags"], .list(["Other"]))
+        XCTAssertEqual(draft.changed, ["next_action": value])
+        XCTAssertNil(draft.pending)
+    }
+
+    func testChangingLinkTypeCannotKeepAnOriginalFlagAfterMerge() throws {
+        let detail: Detail = try Fixture.read("detail")
+        var draft = Draft(try XCTUnwrap(detail.links.first))
+        draft.original["original"] = .bool(false)
+        draft.values = draft.original
+        draft.values["kind"] = .text("Design")
+        var current = draft.original
+        current["original"] = .bool(true)
+        draft.rebase(on: current, revision: draft.expected + 1, keepChanges: true)
+        XCTAssertEqual(draft.values["kind"], .text("Design"))
+        XCTAssertEqual(draft.values["original"], .bool(false))
     }
 
     func testChildRecoveryRequiresDeletionAndNamesTheRightRecord() throws {
@@ -229,6 +369,25 @@ enum Fixture {
         }
     }
 
+    func testHandoffOnlyIncludesChosenNote() throws {
+        let detail: Detail = try Fixture.read("detail")
+        let latest = try XCTUnwrap(detail.notes.first)
+        let older = Note(id: UUID(), owner_id: latest.owner_id, project_id: latest.project_id, title: nil,
+                         body: "Older text", note_date: "2024-01-01", revision: 1, created_at: latest.created_at,
+                         updated_at: latest.updated_at)
+        let notes = [latest, older]
+        var scope = HandoffScope(notes: true)
+        XCTAssertEqual(scope.includedNotes(notes), [latest])
+        scope.selection = .single(older.id)
+        XCTAssertEqual(scope.includedNotes(notes), [older])
+        scope.selection = .single(UUID())
+        XCTAssertEqual(scope.includedNotes(notes), [])
+        scope.selection = .all
+        XCTAssertEqual(scope.includedNotes(notes), notes)
+        scope.notes = false
+        XCTAssertEqual(scope.includedNotes(notes), [])
+    }
+
     func testSharedHandoffPrivacy() throws {
         struct Example: Decodable {
             let input: String
@@ -257,6 +416,8 @@ enum Fixture {
             XCTAssertNil(webURL(value))
         }
         XCTAssertNotNil(webURL("https://example.org/path?q=1"))
+        XCTAssertNotNil(webURL("https://example.org/Пример/β?q=private"))
+        XCTAssertNil(webURL("https://example.org/\u{0000}private"))
     }
 
     func testNativeNoteFormattingAndPrivacy() throws {

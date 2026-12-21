@@ -165,8 +165,8 @@ struct ChangeConfirmation {
         let fields = item.fields
         let name = ["name", "label", "title", "note_date"].compactMap { fields[$0]?.text }
             .first { !$0.isEmpty } ?? T.kindOfRecord.label
-        let format = fields["format"]?.text ?? ""
-        return format.isEmpty ? name : name + " · " + format
+        return [name, fields["format"]?.text, fields["version"]?.text].compactMap { $0 }
+            .filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 
@@ -212,7 +212,7 @@ struct Draft: Identifiable, Sendable {
     }
 
     var unsaved: Bool {
-        !changed.isEmpty
+        pending != nil || !changed.isEmpty
     }
 
     var title: String {
@@ -252,8 +252,18 @@ struct Draft: Identifiable, Sendable {
         values = item.fields
     }
 
+    func linkedRepository(in detail: Detail?) -> Repository? {
+        guard kind == .releases, let id = values["repository_id"]?.text else { return nil }
+        return detail?.repositories.first { $0.id.uuidString == id }
+    }
+
+    func needsRepositoryChoice(in detail: Detail?) -> Bool {
+        kind == .releases && !(values["repository_id"]?.text ?? "").isEmpty &&
+            pending?.requestID != request && linkedRepository(in: detail) == nil
+    }
+
     func validate() -> String? {
-        if Handoff.containsCredential(.object(values)) {
+        if Handoff.containsCredential(.object(message().values)) {
             return "This looks like an API key or credential. Remove it before saving."
         }
         for key in ["name", "body", "channel", "label"] where values[key] != nil {
@@ -282,9 +292,7 @@ struct Draft: Identifiable, Sendable {
         if kind == .repositories, detail?.repositories.contains(where: \.is_primary) == true {
             copy.values["is_primary"] = .bool(false)
         }
-        if kind == .releases, let id = values["repository_id"]?.text,
-           detail?.repositories.contains(where: { $0.id.uuidString == id }) != true
-        {
+        if copy.needsRepositoryChoice(in: detail) {
             copy.values["repository_id"] = .null
         }
         return copy
@@ -295,11 +303,14 @@ struct Draft: Identifiable, Sendable {
                values: expected > 0 && kind != .prompts ? changed : values, requestID: request)
     }
 
-    mutating func rebase(on server: Fields, revision: Int, keepChanges: Bool, promptAlreadySaved: Bool = false) {
-        // A lost reply can leave a successful insert open for editing. Reapply
-        // only subsequent edits, including a field the user cleared again.
+    mutating func rebase(on server: Fields, revision: Int, keepChanges: Bool,
+                         promptAlreadySaved: Bool = false, updateConfirmed: Bool = false)
+    {
+        // An update sends only changed fields. Reconstruct the entire
+        // submitted baseline once its receipt confirms that it committed.
         let created = kind == .prompts ? promptAlreadySaved : expected == 0
-        let baseline = created ? (pending?.values ?? original) : original
+        let baseline = created || updateConfirmed
+            ? original.merging(pending?.values ?? [:]) { _, submitted in submitted } : original
         let edits = keepChanges ? changes(since: baseline) : [:]
         if kind == .prompts && created {
             id = UUID()
@@ -308,6 +319,9 @@ struct Draft: Identifiable, Sendable {
         expected = revision
         original = kind == .prompts ? kind.defaults : server
         values = server.merging(edits) { _, draft in draft }
+        if kind == .links, values["kind"] != .text("Conversation") {
+            values["original"] = .bool(false)
+        }
         request = UUID()
     }
 

@@ -23,7 +23,10 @@ import { api, explain } from "@/lib/client";
 import {
   dimensions,
   plannedLabel,
-  today,
+  emptyQueueFilters,
+  filterQueue,
+  isUpcoming,
+  scheduleFilters,
   publication,
   dateLabel,
   suggestions,
@@ -32,6 +35,7 @@ import {
   type Dimension,
   type Filters,
   type QueueItem,
+  type QueueFilters,
   type WorkspaceOptions,
 } from "@/lib/domain";
 import { release_state, visibility } from "@/lib/database";
@@ -45,6 +49,7 @@ import {
   Pending,
   Status,
   opensDialog,
+  useLocalDay,
 } from "./ui";
 
 export type Selection = {
@@ -59,10 +64,17 @@ export function useQueue() {
   return useQuery({ queryKey: ["queue"], queryFn: api.queue });
 }
 
-function QueueRow({ item, selectedRelease, selectRelease, editRelease }: Selection & { item: QueueItem }) {
-  const finished = item.state === "Live" || item.state === "Retired";
+function QueueRow({
+  item,
+  selectedRelease,
+  selectRelease,
+  editRelease,
+  day,
+}: Selection & { item: QueueItem; day: string }) {
+  const finished = !isUpcoming(item);
   const date = finished ? (item.actual_date ?? item.planned_date) : item.planned_date;
-  const overdue = !finished && !!date && date < today();
+  const overdue = !finished && !!date && date < day;
+  const title = [item.label, item.format, item.version].filter(Boolean).join(" · ");
   return (
     <div className={"queue-row " + (selectedRelease === item.id ? "selected" : "")}>
       <button
@@ -80,16 +92,13 @@ function QueueRow({ item, selectedRelease, selectRelease, editRelease }: Selecti
         >
           <CalendarDays />
           <span>
-            {plannedLabel(date)}
+            {plannedLabel(date, day)}
             {overdue && <small>Overdue</small>}
           </span>
         </span>
         <span className="row-main">
-          <strong>
-            {item.label}
-            {item.format && " · " + item.format}
-          </strong>
-          <span>{item.project_name}</span>
+          <strong title={title}>{title}</strong>
+          <span title={item.project_name}>{item.project_name}</span>
         </span>
         <span className="queue-channel">
           <span className="truncate" title={item.channel}>
@@ -102,12 +111,14 @@ function QueueRow({ item, selectedRelease, selectRelease, editRelease }: Selecti
       <div className="queue-actions">
         {item.resolved_url && (
           <External url={item.resolved_url}>
-            <span className="sr-only">Open {item.label}</span>
+            <span className="sr-only">
+              Open {title} · {item.project_name}
+            </span>
           </External>
         )}
         <IconButton
           {...opensDialog}
-          title={["Edit Release", item.label, item.format, item.project_name].filter(Boolean).join(" · ")}
+          title={["Edit Release", title, item.project_name].join(" · ")}
           icon={Pencil}
           onClick={() => editRelease(item)}
         />
@@ -280,7 +291,9 @@ export function Library({
   const effective = { ...filters, query };
   const results = useQuery({
     queryKey: ["projects", effective, sort, desc, offset],
-    queryFn: () => api.projects(effective, sort, desc, offset),
+    queryFn: ({ signal }) => api.projects(effective, sort, desc, offset, 40, signal),
+    gcTime: query ? 0 : undefined,
+    enabled: query === (filters.query ?? ""),
     // Preserve matching row elements and scroll position across a debounced search.
     // Don't show another section or page while changing scopes.
     placeholderData: (previous, source) => {
@@ -294,6 +307,18 @@ export function Library({
   });
   const total = results.data?.total ?? 0;
   const pending = query !== (filters.query ?? "") || results.isPending || results.isPlaceholderData;
+  // Archiving the last item on a page can make its offset invalid. Only
+  // move after the server confirms the count for this exact search.
+  const lastPage = Math.max(0, Math.floor((total - 1) / 40) * 40);
+  const stranded =
+    !pending &&
+    results.isSuccess &&
+    !results.isFetching &&
+    offset > lastPage &&
+    results.data.items.length === 0;
+  useEffect(() => {
+    if (stranded) paginate(lastPage);
+  }, [stranded, lastPage, paginate]);
   const submitted = useRef<HTMLInputElement | null>(null);
   const first = results.data?.items[0];
   useEffect(() => {
@@ -319,7 +344,8 @@ export function Library({
             <input
               type="search"
               aria-label="Search Projects"
-              placeholder="Search projects, tools, tags…"
+              placeholder="Find a project"
+              title="Search projects, tools and tags"
               value={filters.query ?? ""}
               onChange={(e) => {
                 submitted.current = null;
@@ -395,9 +421,14 @@ export function Library({
           </div>
         )}
       </div>
+      {results.isRefetchError && (
+        <Notice retry={() => void results.refetch()}>
+          Couldn’t refresh projects. Showing the last results.
+        </Notice>
+      )}
       {results.isError && !results.data ? (
         <Notice retry={() => void results.refetch()}>{explain(results.error)}</Notice>
-      ) : results.isPending ? (
+      ) : results.isPending || stranded ? (
         <Pending />
       ) : !results.data.items.length ? (
         <Empty
@@ -442,6 +473,7 @@ export function Library({
           aria-busy={pending}
           onKeyDown={(e) => {
             if (
+              pending ||
               e.metaKey ||
               e.altKey ||
               e.ctrlKey ||
@@ -487,7 +519,10 @@ export function Library({
               data-project={p.id}
               className="project-grid project-row"
               aria-pressed={p.id === selected}
-              onClick={() => select(p.id)}
+              aria-disabled={pending || undefined}
+              onClick={() => {
+                if (!pending) select(p.id);
+              }}
             >
               <span className="col-name line">
                 <KindIcon kind={p.kind} />
@@ -496,10 +531,16 @@ export function Library({
                     {p.name}
                     {p.favorite && <Star aria-label="Favorite" className="favorite" />}
                     {["High", "Urgent"].includes(p.priority) && (
-                      <Flag className="priority" aria-label={p.priority + " priority"} />
+                      <Flag
+                        className="priority"
+                        data-priority={p.priority}
+                        aria-label={p.priority + " priority"}
+                      />
                     )}
                   </strong>
-                  <span>{p.next_action ?? p.description ?? "No next action"}</span>
+                  <span title={p.next_action ?? p.description ?? undefined}>
+                    {p.next_action ?? p.description ?? "No next action"}
+                  </span>
                 </span>
               </span>
               <span className="col-status">
@@ -513,6 +554,7 @@ export function Library({
               </span>
               <span
                 className="col-publication"
+                data-empty={!p.release_count || undefined}
                 data-live={p.live_count > 0 || undefined}
                 title={publication(p)}
               >
@@ -546,56 +588,104 @@ export function Library({
   );
 }
 
-export function Publishing(selection: Selection) {
+export function Publishing({
+  filters,
+  change,
+  openProjects,
+  ...selection
+}: Selection & { filters: QueueFilters; change: (next: QueueFilters) => void; openProjects: () => void }) {
   const queue = useQueue();
-  const [channel, setChannel] = useState("");
-  const [scope, setScope] = useState("");
+  const day = useLocalDay();
+  const { query, channel, visibility: scope, state } = filters;
   if (queue.isPending) return <Pending title="Loading Releases" />;
   if (!queue.data) return <Notice retry={() => void queue.refetch()}>{explain(queue.error)}</Notice>;
-  const rows = queue.data.filter(
-    (r) =>
-      (!channel || r.channel.toLowerCase() === channel.toLowerCase()) && (!scope || r.visibility === scope),
-  );
+  const rows = filterQueue(queue.data, filters, day);
+  const filtering = !!(query || channel || scope || state);
   const channels = unique([channel, ...queue.data.map((r) => r.channel)]).sort((a, b) =>
     a.localeCompare(b),
   );
   return (
     <div className="publishing">
-      <div className="line wrap queue-controls">
-        <select aria-label="Filter Channel" value={channel} onChange={(e) => setChannel(e.target.value)}>
+      <div className="queue-controls" role="search" aria-label="Publishing Queue">
+        <label className="search">
+          <Search />
+          <input
+            type="search"
+            autoComplete="off"
+            aria-label="Search Releases"
+            placeholder="Search releases, projects, versions…"
+            value={query}
+            onChange={(e) => change({ ...filters, query: e.target.value })}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing && rows.length) {
+                event.preventDefault();
+                selection.selectRelease(rows[0]);
+              }
+            }}
+          />
+        </label>
+        <select
+          aria-label="Filter Release State or Schedule"
+          value={state}
+          onChange={(e) => change({ ...filters, state: e.target.value })}
+        >
+          <option value="">All Releases</option>
+          <optgroup label="Schedule">
+            {scheduleFilters.map((v) => (
+              <option key={v}>{v}</option>
+            ))}
+          </optgroup>
+          <optgroup label="State">
+            {release_state.map((v) => (
+              <option key={v}>{v}</option>
+            ))}
+          </optgroup>
+        </select>
+        <select
+          aria-label="Filter Channel"
+          value={channel}
+          title={channel || "All Channels"}
+          onChange={(e) => change({ ...filters, channel: e.target.value })}
+        >
           <option value="">All Channels</option>
           {channels.map((v) => (
             <option key={v}>{v}</option>
           ))}
         </select>
-        <select aria-label="Filter Visibility" value={scope} onChange={(e) => setScope(e.target.value)}>
+        <select
+          aria-label="Filter Visibility"
+          value={scope}
+          onChange={(e) => change({ ...filters, visibility: e.target.value })}
+        >
           <option value="">Any Visibility</option>
           {visibility.map((v) => (
             <option key={v}>{v}</option>
           ))}
         </select>
-        {(channel || scope) && (
-          <button
-            className="quiet"
-            onClick={() => {
-              setChannel("");
-              setScope("");
-            }}
-          >
-            Clear
-          </button>
-        )}
-        <span className="match-count ml-auto" role="status">
-          {rows.length === 1 ? "1 release" : rows.length + " releases"}
-        </span>
+        <div className="queue-result">
+          {filtering && (
+            <button className="quiet" onClick={() => change(emptyQueueFilters)}>
+              Clear
+            </button>
+          )}
+          <span className="match-count" role="status">
+            {rows.length === 1 ? "1 release" : rows.length + " releases"}
+          </span>
+        </div>
       </div>
+      {queue.isRefetchError && (
+        <Notice retry={() => void queue.refetch()}>
+          Couldn’t refresh the queue. Showing the last releases.
+        </Notice>
+      )}
       {!rows.length && (
         <Empty
           icon={Send}
           title={queue.data.length ? "No Matching Releases" : "No Releases Yet"}
+          action={!queue.data.length && <button onClick={openProjects}>Open Projects</button>}
           body={
             queue.data.length
-              ? "Try another channel or visibility."
+              ? "Try a different search or clear the filters."
               : "Add a release inside a project. This queue only tracks publication state."
           }
         />
@@ -610,7 +700,7 @@ export function Publishing(selection: Selection) {
               </h2>
             </header>
             {items.map((r) => (
-              <QueueRow key={r.id} item={r} {...selection} />
+              <QueueRow key={r.id} item={r} day={day} {...selection} />
             ))}
           </section>
         ) : null;

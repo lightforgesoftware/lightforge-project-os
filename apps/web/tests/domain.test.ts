@@ -1,9 +1,11 @@
-import { canRecover, changed, startDraft, rebase, recoverDraft } from "../lib/edit";
+import { canRecover, changed, hasUnsavedWork, startDraft, rebase, recoverDraft } from "../lib/edit";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import {
   containsCredential,
+  emptyQueueFilters,
+  filterQueue,
   publication,
   dateLabel,
   eventDay,
@@ -44,6 +46,34 @@ test("reads the shared schema without date or prompt conversion", () => {
   assert.equal(eventLabel(record.project.created_at, Date.parse(record.project.updated_at)), "34m ago");
   assert.equal(prompt.body, "  Прва верзија — Café\n\n```ts\nconst π = 3.14159;\n```\n");
 });
+test("release search combines metadata, filters and local days without indexing links", () => {
+  const item = {
+    ...record.releases[0],
+    project_name: record.project.name,
+    resolved_url: "https://example.org/hidden",
+  };
+  const filters = {
+    query: "ATLAS  1.2 review preview",
+    channel: "github",
+    visibility: "Private",
+    state: "Ready",
+  };
+  const day = "2024-03-10";
+  const count = (state: string, date = day, release = item) =>
+    filterQueue([release], { ...filters, state }, date).length;
+  assert.equal(count("Ready"), 1);
+  assert.equal(count("Due Today"), 1);
+  assert.equal(count("Overdue"), 0);
+  assert.equal(count("Overdue", "2024-03-11"), 1);
+  for (const state of ["Live", "Retired"] as const) {
+    assert.equal(count("Overdue", "2024-03-11", { ...item, state }), 0);
+  }
+  const undated = { ...item, state: "Planned" as const, planned_date: null };
+  assert.equal(count("Unscheduled", day, undated), 1);
+  assert.equal(count("Overdue", day, undated), 0);
+  assert.deepEqual(filterQueue([item], { ...emptyQueueFilters, query: "hidden" }), []);
+  assert.deepEqual(filterQueue([item], { ...emptyQueueFilters, visibility: "Public" }), []);
+});
 test("handoff is explicit, editable text, independent of exact prompt copy", () => {
   const result = handoff(record, privateDefaults, prompt.body);
   assert.match(result, /Paper Atlas/);
@@ -57,6 +87,20 @@ test("handoff is explicit, editable text, independent of exact prompt copy", () 
     "password=unsafe\n/Users/example/source\nhttps://private.invalid?q=hidden\nC:\\Users\\example";
   assert.doesNotMatch(redact(privateText), /unsafe|example|private.invalid|hidden/);
   assert.doesNotMatch(redact(privateText, true), /unsafe|example|hidden/);
+});
+test("the handoff includes one chosen note unless the full history is explicitly selected", () => {
+  const old = { ...record.notes[0], id: "older", body: "Older text" };
+  const detail = { ...record, notes: [record.notes[0], old] };
+  const scope = { ...privateDefaults, notes: true };
+  const latest = handoff(detail, scope);
+  assert.match(latest, /Private finding/);
+  assert.doesNotMatch(latest, /Older text/);
+  const selected = handoff(detail, { ...scope, noteId: old.id });
+  assert.match(selected, /Older text/);
+  assert.doesNotMatch(selected, /Private finding/);
+  assert.match(handoff(detail, { ...scope, noteId: "all" }), /Private finding[\s\S]*Older text/);
+  assert.doesNotMatch(handoff(detail, { ...scope, noteId: "missing" }), /## Notes/);
+  assert.doesNotMatch(handoff(detail, { ...privateDefaults, noteId: "all" }), /## Notes/);
 });
 test("shared previews keep Markdown syntax without exposing omitted paths or queries", () => {
   for (const { input, hidden, shared } of fixture("privacy")) {
@@ -202,6 +246,33 @@ test("an interrupted insert preserves only subsequent edits, including cleared f
   assert.equal(next.pending, undefined);
   assert.equal(next.values.body, server.body);
   assert.deepEqual(changed(next), [["title", null]]);
+});
+
+test("a receipt distinguishes an interrupted update from an unrelated revision", () => {
+  const draft = startDraft("projects", { item: record.project });
+  draft.pending = {
+    request: crypto.randomUUID(),
+    values: { ...draft.initial, name: "First save", next_action: "Submitted" },
+  };
+  assert.equal(hasUnsavedWork(draft), true);
+  draft.values.name = "First save";
+  const current = { ...draft.initial, name: "Later editor", next_action: "Submitted", tags: ["Other"] };
+  const merged = rebase(draft, current, draft.expected + 2, true, true);
+  assert.equal(merged.values.name, "Later editor");
+  assert.deepEqual(merged.values.tags, ["Other"]);
+  assert.deepEqual(changed(merged), [["next_action", draft.initial.next_action]]);
+  const unrelated = rebase(draft, current, draft.expected + 1, true, false);
+  assert.deepEqual(changed(unrelated), [["name", "First save"]]);
+  assert.equal(unrelated.pending, undefined);
+});
+
+test("merging a changed link type cannot leave a hidden original flag", () => {
+  const link = { ...record.links[0], original: false };
+  const draft = startDraft("links", { item: link, detail: record, values: { kind: "Design" } });
+  const current = { ...draft.initial, original: true };
+  const merged = rebase(draft, current, draft.expected + 1, true);
+  assert.equal(merged.values.kind, "Design");
+  assert.equal(merged.values.original, false);
 });
 
 test("server revisions keep independent fields on merge, reload discards deliberately", () => {

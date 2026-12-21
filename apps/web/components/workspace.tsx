@@ -26,16 +26,18 @@ import {
   type Detail,
   type Filters,
   type QueueItem,
+  type QueueFilters,
   type Route,
   type Section,
   type Write,
   mutation,
+  emptyQueueFilters,
   pages,
   parseRoute,
   pathFor,
 } from "@/lib/domain";
 import type { SavedFilter } from "@/lib/database";
-import { type Draft, startDraft, changed } from "@/lib/edit";
+import { type Draft, startDraft, hasUnsavedWork } from "@/lib/edit";
 import { Editor } from "./editor";
 import { Library, Publishing, type Sort } from "./library";
 import { Home } from "./home";
@@ -170,6 +172,7 @@ function Shell({
       string,
       {
         filters: Filters;
+        queueFilters: QueueFilters;
         offset: number;
         savedId?: string;
         sort: Sort;
@@ -186,15 +189,16 @@ function Shell({
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [active, setActive] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const [alert, setAlert] = useState<{ message: string; retry?: () => void }>();
+  const [alert, setAlert] = useState<{ message: string; retry?: () => void; refreshFailed?: boolean }>();
   const [confirmation, setConfirmation] = useState<Confirmation & { run: () => void }>();
   const [toast, setToast] = useState("");
   const [filters, setFilters] = useState<Filters>({});
+  const [queueFilters, setQueueFilters] = useState(emptyQueueFilters);
   const [sort, setSort] = useState<Sort>("activity");
   const [desc, setDesc] = useState(true);
   const [offset, setOffset] = useState(0);
   const activeDraft = drafts.find((d) => d.id === active);
-  const unsaved = drafts.some((d) => changed(d).length > 0);
+  const unsaved = drafts.some(hasUnsavedWork);
   const library = useRef<HTMLDivElement>(null);
   const detailPane = useRef<HTMLDivElement>(null);
   const nextFocus = useRef<{ reset: boolean; restore?: boolean } | undefined>(undefined);
@@ -207,9 +211,9 @@ function Shell({
       history.replaceState({ ...history.state, projectOSVisit: key }, "");
     }
     const cache = visits.current;
-    cache.set(key, { filters, offset, savedId, sort, desc });
+    cache.set(key, { filters, queueFilters, offset, savedId, sort, desc });
     if (cache.size > 64) cache.delete(cache.keys().next().value!);
-  }, [route, filters, offset, savedId, sort, desc]);
+  }, [route, filters, queueFilters, offset, savedId, sort, desc]);
 
   // Wait for React to remove inert from the list before restoring keyboard focus.
   useLayoutEffect(() => {
@@ -249,9 +253,13 @@ function Shell({
     async (manual = false) => {
       try {
         await cache.invalidateQueries({}, { throwOnError: true });
-        if (manual) notify("Workspace refreshed");
+        if (manual) {
+          setAlert((alert) => (alert?.refreshFailed ? undefined : alert));
+          notify("Workspace refreshed");
+        }
       } catch {
-        if (manual) setAlert({ message: "Refresh failed. Your local drafts are unchanged." });
+        if (manual)
+          setAlert({ refreshFailed: true, message: "Refresh failed. Your local drafts are unchanged." });
       }
     },
     [cache, notify],
@@ -269,6 +277,7 @@ function Shell({
       if (parsed) {
         const visit = visits.current.get(history.state?.projectOSVisit);
         setFilters(visit?.filters ?? {});
+        setQueueFilters(visit?.queueFilters ?? emptyQueueFilters);
         setOffset(visit?.offset ?? 0);
         setSavedId(visit?.savedId);
         setSort(visit?.sort ?? "activity");
@@ -308,7 +317,8 @@ function Shell({
         event.isComposing
       )
         return;
-      if (active || preview || confirmation || drawer) return;
+      if (active || preview || confirmation || drawer || event.defaultPrevented) return;
+      if (!palette && document.querySelector('[role="dialog"]')) return;
       if ((event.target as HTMLElement)?.closest("textarea,[contenteditable=true],input") && !palette)
         return;
       event.preventDefault();
@@ -353,6 +363,7 @@ function Shell({
     setDrawer(false);
   }
   function navigate(section: Section) {
+    if (section === "queue") setQueueFilters(emptyQueueFilters);
     setSavedId(undefined);
     setOffset(0);
     setFilters({});
@@ -415,10 +426,11 @@ function Shell({
         notify(write.p_delete ? "Removed" : "Saved");
         await refresh();
       } catch (e) {
-        if (e instanceof DataError && e.code === "PT409") await refresh();
+        const review = e instanceof DataError && (e.code === "PT409" || e.code === "23503");
+        if (review) await refresh();
         setAlert({
           message: explain(e),
-          retry: e instanceof DataError && e.code === "PT409" ? undefined : run,
+          retry: review ? undefined : run,
         });
       } finally {
         setBusy(false);
@@ -626,7 +638,12 @@ function Shell({
                 hasEnded={hasEnded}
               />
             ) : section === "queue" ? (
-              <Publishing {...selection} />
+              <Publishing
+                {...selection}
+                filters={queueFilters}
+                change={setQueueFilters}
+                openProjects={() => navigate("projects")}
+              />
             ) : (
               <Library
                 {...selection}
@@ -715,7 +732,14 @@ function Shell({
           commit={save}
         />
       )}
-      {preview && <HandoffModal detail={preview} close={() => setPreview(undefined)} copy={copy} />}
+      {preview && (
+        <HandoffModal
+          hasEnded={hasEnded}
+          detail={preview}
+          close={() => setPreview(undefined)}
+          copy={copy}
+        />
+      )}
       {confirmation && (
         <ConfirmDialog
           {...confirmation}

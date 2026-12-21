@@ -2,6 +2,66 @@ import { test, expect } from "@playwright/test";
 import { check } from "./axe";
 import { button, detail, field, fit, modal, navigate, save, signIn, snap, tab } from "./flows";
 
+test("the library recovers its last page and keeps failed refreshes distinguishable from empty searches", async ({
+  page,
+}) => {
+  const external = await signIn(page, "library");
+  await navigate(page, "Projects");
+  const rows = page.locator(".project-row");
+  await expect(rows).toHaveCount(40);
+  await expect(page.locator(".pagination")).toContainText("1–40 of 41");
+  for (const width of [320, 390, 486, 615, 740, 900, 1280]) {
+    await page.setViewportSize({ width, height: 790 });
+    await fit(page);
+    if (width === 320 || width === 390) await snap(page, "reading-list-" + width);
+  }
+  await button(page, "Next Page").click();
+  await expect(rows).toHaveCount(1);
+  await rows.click();
+  await button(detail(page), "Archive Project").click();
+  await button(modal(page), "Archive Project").click();
+  await expect(page.locator(".pagination")).toContainText("1–40 of 40");
+  await button(detail(page), "Close Project").click();
+  await expect(rows).toHaveCount(40);
+
+  await page.route("**/rpc/search_projects", (route) => route.abort("failed"));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  const notice = page.getByRole("alert").filter({ hasText: "Showing the last results" });
+  await expect(notice).toBeVisible();
+  await expect(rows).toHaveCount(40);
+  await page.unroute("**/rpc/search_projects");
+  await button(notice, "Retry").click();
+  await expect(notice).toHaveCount(0);
+
+  const search = field(page, "Search Projects");
+  let resume!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  await page.route(
+    "**/rpc/search_projects",
+    async (route) => {
+      await wait;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  const requested = page.waitForRequest("**/rpc/search_projects");
+  await search.fill("Reading 32");
+  await requested;
+  try {
+    await expect(rows.first()).toHaveAttribute("aria-disabled", "true");
+    await rows.first().evaluate((row) => (row as HTMLButtonElement).click());
+    await expect(detail(page)).toHaveCount(0);
+  } finally {
+    resume();
+  }
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("Reading 32");
+  await expect(rows).toBeEnabled();
+  expect(external).toEqual([]);
+});
+
 test("daily workspace · resume, jump across the library and edit the right release", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.name));
@@ -83,6 +143,27 @@ test("daily workspace · resume, jump across the library and edit the right rele
     await fit(page);
     if (width === 390) await snap(page, "publishing-phone");
   }
+  await page.setViewportSize({ width: 320, height: 780 });
+  const releaseSearch = field(page, "Search Releases");
+  const schedule = field(page, "Filter Release State or Schedule");
+  await releaseSearch.fill("Small paperback");
+  await schedule.selectOption("Upcoming");
+  await field(page, "Filter Channel").selectOption("Amazon KDP");
+  await expect(page.locator(".queue-row")).toHaveCount(1);
+  await fit(page);
+  await snap(page, "publishing-filtered-small");
+  await check(page, "Filtered mobile releases");
+  await releaseSearch.press("Enter");
+  await expect(detail(page).locator(".highlighted")).toContainText("Paperback");
+  expect(page.url()).not.toMatch(/Small|paperback|Amazon|Upcoming/i);
+  await page.goBack();
+  await expect(releaseSearch).toHaveValue("Small paperback");
+  await expect(schedule).toHaveValue("Upcoming");
+  await schedule.selectOption("Live");
+  await expect(page.getByText("No Matching Releases")).toBeVisible();
+  await button(page, "Clear").click();
+  await expect(page.locator(".queue-row")).toHaveCount(6);
+  await page.setViewportSize({ width: 1440, height: 820 });
   const hardcover = page.locator(".queue-row").filter({ hasText: "Hardcover" });
   await hardcover.locator(".release-open").click();
   await expect(detail(page).locator(".highlighted")).toContainText("Hardcover");

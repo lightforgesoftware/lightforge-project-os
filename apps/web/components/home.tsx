@@ -16,12 +16,11 @@ import {
   dateLabel,
   homeProjects,
   plannedLabel,
-  today,
   upcoming,
   type QueueItem,
   type Summary,
 } from "@/lib/domain";
-import { Activity, Empty, KindIcon, Notice, Pending, Status, opensDialog } from "./ui";
+import { Activity, Empty, KindIcon, Notice, Pending, Status, opensDialog, useLocalDay } from "./ui";
 import { useQueue, type Selection } from "./library";
 
 type Props = Selection & {
@@ -30,6 +29,7 @@ type Props = Selection & {
 };
 
 function ContinueProject({ item, selected, select }: Selection & { item: Summary }) {
+  const day = useLocalDay();
   return (
     <button
       className="home-row continue-project"
@@ -61,7 +61,7 @@ function ContinueProject({ item, selected, select }: Selection & { item: Summary
         <span className="resume-link">
           Resume Project <ArrowRight />
         </span>
-        {item.target_date && <small>Target · {plannedLabel(item.target_date)}</small>}
+        {item.target_date && <small>Target · {plannedLabel(item.target_date, day)}</small>}
       </span>
     </button>
   );
@@ -91,7 +91,7 @@ function HomeRow({ item, selected, select }: Selection & { item: Summary }) {
 
 function ScheduledRelease({ item, selectedRelease, selectRelease }: Selection & { item: QueueItem }) {
   const date = item.planned_date;
-  const day = today();
+  const day = useLocalDay();
   const overdue = !!date && date < day;
   const [month, number] = dateLabel(date, false).split(" ");
   return (
@@ -102,7 +102,10 @@ function ScheduledRelease({ item, selectedRelease, selectRelease }: Selection & 
       data-release={item.id}
       onClick={() => selectRelease(item)}
     >
-      <span className={"calendar-tile" + (date === day ? " due" : "")} title={dateLabel(date)}>
+      <span
+        className={"calendar-tile" + (date === day ? " due" : overdue ? " late" : "")}
+        title={dateLabel(date)}
+      >
         {date ? (
           <>
             <span>{month}</span>
@@ -136,17 +139,30 @@ function ScheduledRelease({ item, selectedRelease, selectRelease }: Selection & 
 export function Home({ navigate, capture, ...selection }: Props) {
   const favorites = useQuery({
     queryKey: ["home", "favorites"],
-    queryFn: () => api.projects({ favorite: true }, "activity", true, 0, 5),
+    queryFn: ({ signal }) => api.projects({ favorite: true }, "activity", true, 0, 5, signal),
   });
   const recent = useQuery({
     queryKey: ["home", "recent"],
-    queryFn: () => api.projects({}, "activity", true, 0, 8),
+    queryFn: ({ signal }) => api.projects({}, "activity", true, 0, 8, signal),
   });
   const queue = useQueue();
   const soon = upcoming(queue.data ?? []).slice(0, 5);
   if (recent.isPending) return <Pending />;
   if (!recent.data) return <Notice retry={() => void recent.refetch()}>{explain(recent.error)}</Notice>;
   const { featured, starred, others } = homeProjects(recent.data.items, favorites.data?.items ?? []);
+  const failed = [recent, favorites, queue].filter((query) => query.isRefetchError);
+  const refreshNotice = failed.length > 0 && (
+    <Notice retry={() => failed.forEach((query) => void query.refetch())}>
+      Couldn’t refresh{" "}
+      {failed
+        .map((query) =>
+          query === recent ? "recent projects" : query === favorites ? "favorites" : "releases",
+        )
+        .join(", ")}
+      . Showing the last results.
+    </Notice>
+  );
+  if (!featured && recent.isRefetchError) return refreshNotice;
   if (!featured)
     return (
       <Empty
@@ -164,6 +180,7 @@ export function Home({ navigate, capture, ...selection }: Props) {
   return (
     <div className="home">
       <div className="home-projects">
+        {refreshNotice}
         <ContinueProject item={featured} {...selection} />
         {(!favorites.data || starred.length > 0 || !featured.favorite) && (
           <section className="home-stars">

@@ -90,6 +90,12 @@ struct Service: ProjectAPI {
         try await client.rpc("write_record", params: change).execute().value
     }
 
+    func writeConfirmed(_ change: Change) async throws -> Bool {
+        try await client.rpc("write_confirmed", params: [
+            "p_id": change.id, "p_request_id": change.requestID
+        ]).execute().value
+    }
+
     func watchSignOut(_ handler: @escaping @Sendable () async -> Void) async {
         for await (event, _) in client.auth.authStateChanges {
             if Task.isCancelled {
@@ -102,7 +108,8 @@ struct Service: ProjectAPI {
     }
 
     func isConflict(_ error: Error) -> Bool {
-        (error as? PostgrestError)?.code == "PT409"
+        guard let code = (error as? PostgrestError)?.code else { return false }
+        return code == "PT409" || code == "23503"
     }
 
     func describe(_ error: Error) -> String {

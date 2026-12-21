@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Apply migration 006 before updating the clients. It adds an owner-only receipt check for interrupted saves. Merging now preserves subsequent edits, including a field changed back to its starting value.
+- Prompt revisions stay closed until requested, including when another window saves a new version. Merging a link type change clears an incompatible original conversation flag.
+- Search releases by project, title, format, version and other visible metadata. Filter by release state, upcoming work, due today, overdue or unscheduled. These filters use your local calendar and keep Live and Retired items out of upcoming work.
+- Show the releases using each repository, let you edit their links before removal and keep drafts recoverable when a repository disappears. A public release without its own URL flags a restricted repository destination.
+- Keep the previous page reachable after archiving the last result. Stale searches no longer open the wrong row. A partial refresh preserves successful updates and identifies unavailable data.
+- Read longer next actions and publication details on small screens, see the active sort on Mac and return to the same field after choosing **Continue Editing** on the web.
+- Choose the latest note, a specific entry or the full history in a handoff. The preview also masks common bare domains, email addresses and nested URLs. Review it for sensitive text before copying.
+- Preserve exact Unicode edits on Mac, including changes between composed and decomposed accents, and allow Unicode characters in validated web link paths.
+
 ## 0.1.0 · 2026-12-21
 
 First public source release of Lightforge Project OS, based on [Project OS v0.1.0](https://github.com/kmahoski/project-os/tree/v0.1.0). The Lightforge edition has its own app identity, local backend, browser sessions and light and dark themes.

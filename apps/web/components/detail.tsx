@@ -2,7 +2,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import dynamic from "next/dynamic";
-import { useQuery } from "@tanstack/react-query";
 import {
   Archive,
   ArchiveRestore,
@@ -45,7 +44,7 @@ import {
   upcoming,
 } from "@/lib/domain";
 import { type Draft, startDraft } from "@/lib/edit";
-import { api } from "@/lib/client";
+import { api, usePrompt } from "@/lib/client";
 import {
   type Confirmation,
   ConfirmDialog,
@@ -222,6 +221,7 @@ function ReleaseView({
   actions?: ReactNode;
   highlighted?: boolean;
 }) {
+  const repository = detail.repositories.find((repo) => repo.id === item.repository_id);
   return (
     <article
       className={"entry release-entry" + (highlighted ? " highlighted" : "")}
@@ -239,6 +239,12 @@ function ReleaseView({
         </div>
         {actions}
       </header>
+      {repository && (
+        <small className="muted">
+          {item.url ? "Linked to " : "Uses link to "}
+          {repository.label} · {repository.visibility}
+        </small>
+      )}
       <div className="line wrap">
         <Status value={item.state} />
         <small>
@@ -269,12 +275,7 @@ function PromptView({
   actions: DetailActions;
 }) {
   const [open, setOpen] = useState(false);
-  const prompt = useQuery({
-    queryKey: ["prompt", meta.id],
-    queryFn: () => api.prompt(meta.id),
-    enabled: open,
-    gcTime: 0,
-  });
+  const prompt = usePrompt(open ? meta.id : undefined);
   const latest = detail.prompts[0]?.id === meta.id;
   return (
     <article className="entry">
@@ -436,23 +437,30 @@ export function ProjectView(props: Props) {
     const name = { notes: "Note", links: "Link", repositories: "Repository", releases: "Release" }[kind];
     const label =
       "label" in item
-        ? "format" in item && item.format
-          ? `${item.label} · ${item.format}`
+        ? "format" in item
+          ? [item.label, item.format, item.version].filter(Boolean).join(" · ")
           : item.label
         : item.title || dateLabel(item.note_date);
+    const description = "entry-" + kind + "-" + item.id;
+    const linked = kind === "repositories" && releases.some((r) => r.repository_id === item.id);
     return (
       <div className="line tight">
+        <span id={description} hidden>
+          {name} · {label}
+        </span>
         <IconButton
           {...opensDialog}
           title="Edit"
+          aria-describedby={description}
           icon={Pencil}
           onClick={() => edit(startDraft(kind, { detail, item }))}
         />
         <IconButton
           {...opensDialog}
           title="Remove"
+          aria-describedby={description}
           icon={Trash2}
-          disabled={busy}
+          disabled={busy || linked}
           onClick={() =>
             change(mutation(kind, item.id, p.id, item.revision, {}, true), {
               title: "Remove " + name + "?",
@@ -605,7 +613,7 @@ export function ProjectView(props: Props) {
               action={latest ? go("Prompts") : add("prompt_versions", "New Version")}
             >
               {latest ? (
-                <PromptView meta={latest} detail={detail} actions={props} compact />
+                <PromptView key={latest.id} meta={latest} detail={detail} actions={props} compact />
               ) : (
                 <p>No prompt saved yet.</p>
               )}
@@ -710,21 +718,41 @@ export function ProjectView(props: Props) {
             </Block>
             <Block title="Repositories" action={add("repositories", "Add Repository")}>
               {!repositories.length && <p>Keep source links separate from releases.</p>}
-              {repositories.map((r) => (
-                <article key={r.id} className="entry">
-                  <header>
-                    <div>
-                      <External url={r.url}>{r.label}</External>
-                      <small>
-                        {[r.is_primary ? "Primary" : "", r.visibility, r.default_branch]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </small>
-                    </div>
-                    {childActions("repositories", r)}
-                  </header>
-                </article>
-              ))}
+              {repositories.map((r) => {
+                const linked = releases.filter((release) => release.repository_id === r.id);
+                return (
+                  <article key={r.id} className="entry">
+                    <header>
+                      <div>
+                        <External url={r.url}>{r.label}</External>
+                        <small>
+                          {[r.is_primary ? "Primary" : "", r.visibility, r.default_branch]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </small>
+                      </div>
+                      {childActions("repositories", r)}
+                    </header>
+                    {linked.length > 0 && (
+                      <div className="linked-releases">
+                        <small>Unlink these releases before removing this repository.</small>
+                        {linked.map((release) => (
+                          <button
+                            key={release.id}
+                            {...opensDialog}
+                            className="quiet"
+                            onClick={() => edit(startDraft("releases", { detail, item: release }))}
+                          >
+                            <Pencil />
+                            Edit{" "}
+                            {[release.label, release.format, release.version].filter(Boolean).join(" · ")}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
             </Block>
           </>
         )}
@@ -754,39 +782,39 @@ export function ProjectView(props: Props) {
   );
 }
 
+type HandoffAction = "close" | "notes" | "prompt" | "links" | { noteId: string };
+
 export function HandoffModal({
   detail,
   close,
   copy,
+  hasEnded,
 }: {
+  hasEnded: () => boolean;
   detail: Detail;
   close: () => void;
   copy: DetailActions["copy"];
 }) {
   const [scope, setScope] = useState<Scope>(privateDefaults);
   const [custom, setCustom] = useState<string | null>(null);
-  const [discard, setDiscard] = useState<"close" | keyof Scope>();
+  const [discard, setDiscard] = useState<HandoffAction>();
   const edited = custom !== null;
   useEffect(() => {
     if (!edited) return;
     const warn = (event: BeforeUnloadEvent) => {
+      if (hasEnded()) return;
       event.preventDefault();
       event.returnValue = true;
     };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [edited]);
+  }, [edited, hasEnded]);
   const [copyFailed, setCopyFailed] = useState(false);
   const latest = detail.prompts[0];
-  const { data, isFetching, isError, refetch } = useQuery({
-    queryKey: ["prompt", latest?.id],
-    queryFn: () => api.prompt(latest!.id),
-    enabled: scope.prompt && !!latest,
-    gcTime: 0,
-  });
+  const { data, isFetching, isError, refetch } = usePrompt(scope.prompt ? latest?.id : undefined);
   const preview = custom ?? handoff(detail, scope, data?.body);
   const lock = scope.prompt && (isFetching || isError || !data);
-  function change(action: "close" | keyof Scope, approved = false) {
+  function change(action: HandoffAction, approved = false) {
     if (edited && !approved) {
       setDiscard(action);
       return;
@@ -795,7 +823,10 @@ export function HandoffModal({
     else {
       setDiscard(undefined);
       setCustom(null);
-      setScope({ ...scope, [action]: !scope[action] });
+      setCopyFailed(false);
+      if (typeof action === "object") setScope({ ...scope, noteId: action.noteId });
+      else if (action === "notes") setScope({ ...scope, notes: !scope.notes, noteId: undefined });
+      else setScope({ ...scope, [action]: !scope[action] });
     }
   }
   return (
@@ -819,6 +850,28 @@ export function HandoffModal({
             </label>
           ))}
         </div>
+        {scope.notes && detail.notes.length > 1 && (
+          <label>
+            Notes to Include
+            <select
+              value={scope.noteId ?? detail.notes[0].id}
+              onChange={(event) => change({ noteId: event.target.value })}
+            >
+              {detail.notes.map((note, index) => (
+                <option key={note.id} value={note.id}>
+                  {index === 0 ? "Latest · " : ""}
+                  {dateLabel(note.note_date)} · {note.title || "Note " + (detail.notes.length - index)}
+                </option>
+              ))}
+              <option value="all">All {detail.notes.length} notes</option>
+            </select>
+          </label>
+        )}
+        {lock && !isError && (
+          <p role="status" className="hint">
+            Loading prompt text…
+          </p>
+        )}
         {scope.prompt && isError && <Notice retry={() => void refetch()}>Couldn’t load the prompt.</Notice>}
         <label>
           Markdown Preview
@@ -827,7 +880,10 @@ export function HandoffModal({
             rows={15}
             value={preview}
             readOnly={lock}
-            onChange={(e) => setCustom(e.target.value)}
+            onChange={(e) => {
+              setCopyFailed(false);
+              setCustom(e.target.value);
+            }}
           />
         </label>
         <small>Check for private details. Automatic redaction may miss sensitive text.</small>

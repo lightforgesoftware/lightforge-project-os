@@ -42,6 +42,10 @@ test("keyboard capture, dialogs, narrow navigation, long names and themes", asyn
   await field(modal(page), "Next Action").fill("Check the reading list");
   await page.keyboard.press("Escape");
   await expect(modal(page)).toContainText("Keep Your Draft?");
+  await expect(button(modal(page), "Continue Editing")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(modal(page).getByRole("textbox", { name: "Next Action" })).toBeFocused();
+  await page.keyboard.press("Escape");
   await button(modal(page), "Keep Draft").click();
   await button(detail(page), "Close Project").click();
   await button(page.locator('nav[aria-label="Unsaved Drafts"]'), "Project 01").click();
@@ -58,6 +62,7 @@ test("keyboard capture, dialogs, narrow navigation, long names and themes", asyn
   await button(detail(page), "Close Project").click();
   await field(page, "Search Projects").fill("Project");
   await expect(page.locator(".project-row")).toHaveCount(15);
+  await expect(page.locator(".project-list")).toHaveAttribute("aria-busy", "false");
   await snap(page, "desktop-list");
   await page.setViewportSize({ width: 390, height: 780 });
   await fit(page);

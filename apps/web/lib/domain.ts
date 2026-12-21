@@ -159,6 +159,41 @@ export type Detail = {
   releases: Release[];
 };
 export type QueueItem = Release & { project_name: string; resolved_url: string | null };
+export const scheduleFilters = ["Upcoming", "Due Today", "Overdue", "Unscheduled"] as const;
+export type QueueFilters = { query: string; channel: string; visibility: string; state: string };
+export const emptyQueueFilters: QueueFilters = { query: "", channel: "", visibility: "", state: "" };
+
+export function filterQueue(items: QueueItem[], filters: QueueFilters, day = today()) {
+  const channel = filters.channel.toLowerCase();
+  const words = filters.query.toLowerCase().split(/\s+/).filter(Boolean);
+  return items.filter((r) => {
+    if (channel && r.channel.toLowerCase() !== channel) return false;
+    if (filters.visibility && r.visibility !== filters.visibility) return false;
+    if (filters.state && filters.state !== r.state) {
+      if (!isUpcoming(r)) return false;
+      switch (filters.state) {
+        case "Upcoming":
+          break;
+        case "Due Today":
+          if (r.planned_date !== day) return false;
+          break;
+        case "Overdue":
+          if (!r.planned_date || r.planned_date >= day) return false;
+          break;
+        case "Unscheduled":
+          if (r.planned_date) return false;
+          break;
+        default:
+          return false;
+      }
+    }
+    if (!words.length) return true;
+    const text = [r.project_name, r.label, r.channel, r.format, r.version, r.state, r.visibility]
+      .join(" ")
+      .toLowerCase();
+    return words.every((word) => text.includes(word));
+  });
+}
 export type Kind = keyof Database["public"]["Views"];
 export type Write = Database["public"]["Functions"]["write_record"]["Args"];
 export function mutation(
@@ -251,9 +286,10 @@ export function safeURL(value?: string | null): string | undefined {
 export function releaseURL(item: Release, repos: Repository[]) {
   return safeURL(item.url ?? repos.find((r) => r.id === item.repository_id)?.url);
 }
+export const isUpcoming = (r: Release) => r.state === "Ready" || r.state === "Planned";
 export const upcoming = <T extends Release>(items: T[]) =>
   items
-    .filter((r) => r.state === "Ready" || r.state === "Planned")
+    .filter(isUpcoming)
     .sort(
       (a, b) =>
         Number(!a.planned_date) - Number(!b.planned_date) ||
@@ -269,7 +305,7 @@ export function publication(p: Summary) {
   return p.release_count ? "Retired" : "No releases";
 }
 
-export type Scope = { notes: boolean; prompt: boolean; links: boolean };
+export type Scope = { notes: boolean; prompt: boolean; links: boolean; noteId?: string };
 export const privateDefaults: Scope = { notes: false, prompt: false, links: false };
 // Default fields can themselves contain pasted links or local paths. Suppress
 // them and common credential forms even when the surrounding section is selected.
@@ -286,21 +322,24 @@ function previewLink(raw: string, links: boolean) {
   }
   if (!links || !safeURL(value) || containsCredential(value)) return "[link omitted]" + suffix;
   const address = value.split(/[?#]/, 1)[0];
-  return (credentialLine.test(address) ? "[link omitted]" : address) + suffix;
+  const nested = /(?:[a-z][a-z0-9+.-]{0,31}:\/\/|mailto:|@|%40)/i.test(
+    address.slice(address.indexOf("://") + 3),
+  );
+  return (nested || credentialLine.test(address) ? "[link omitted]" : address) + suffix;
 }
 
 // Classify a complete link, a local path or a credential at the first match.
 // Reprocessing a sanitized link as plain text would truncate /home/ and
 // /users/ routes. A secret assignment takes priority over a URL in its value.
 const privateLink =
-  /(?:\b(?!file:)[a-z][a-z0-9+.-]{0,31}:\/\/|(?<![\w:\/])\/\/|\b(?:mailto:|www\.|(?:git|hg)@))[^\s<>]+/i;
+  /(?:https?:\/\/|\b(?!file:)[a-z][a-z0-9+.-]{0,31}:\/\/|(?<![\w:\/])\/\/|\b(?:mailto:|www\.|(?:git|hg)@)|(?<![\p{L}\p{N}\p{M}._%+'-])[\p{L}\p{N}\p{M}._%+'-]{1,128}@[\p{L}\p{N}\p{M}-]{1,63}(?:\.[\p{L}\p{N}\p{M}-]{1,63})+|(?<![\w.-])(?:[a-z0-9-]{1,63}\.){1,16}(?:[a-z]{2,63}(?=[\/?#]|:[0-9])|(?:com|org|net|edu|gov|io|dev|test|invalid|internal|local)\b))[^\s<>]*/iu;
 const devicePath =
   /(?:\bfile:\/|(?:~[\w.-]*|\.\.?|\/Users|\/Volumes|\/home|\/private|\/tmp|\/var|\/opt|\/etc|\/usr|\/Library|\/Applications|\/mnt|\/srv)\/|\b[A-Za-z]:[\\/]|\\\\[^\s\\]+\\|(?<![\w:\/])\/(?!\/)[^\s\/]+\/)[^\r\n]*/i;
 const credentialLine =
   /(?:(?:\b|_)(?:password|passwd|secret|token|api[_-]?key|authorization|access[_-]?key|(?:auth|id|access|refresh)[_-]?token|client[_-]?secret|secret[_-]?access[_-]?key)["']?\s*[:=]\s*|\bbearer\s+|\b(?:sb_secret_|sk-|sk_live_|rk_live_|gh[pousr]_|github_pat_|npm_|xox[baprs]-|AKIA[A-Z0-9]{16}|AIza[a-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]+\.))[^\r\n]*/i;
 const sensitiveText = new RegExp(
   "(" + privateLink.source + ")|(" + devicePath.source + ")|" + credentialLine.source,
-  "gi",
+  "giu",
 );
 
 export function redact(text: string, links = false) {
@@ -323,11 +362,17 @@ export function handoff(detail: Detail, scope: Scope = privateDefaults, prompt?:
     p.stack.length ? "Stack · " + p.stack.join(", ") : "",
     p.next_action ? "## Next Action\n" + p.next_action : "",
   ];
-  if (scope.notes && detail.notes.length)
-    sections.push(
-      "## Notes\n" +
-        detail.notes.map((n) => [n.note_date, n.title, n.body].filter(Boolean).join("\n")).join("\n\n"),
-    );
+  if (scope.notes) {
+    const notes =
+      scope.noteId === "all"
+        ? detail.notes
+        : detail.notes.filter((n) => n.id === (scope.noteId ?? detail.notes[0]?.id));
+    if (notes.length)
+      sections.push(
+        "## Notes\n" +
+          notes.map((n) => [n.note_date, n.title, n.body].filter(Boolean).join("\n")).join("\n\n"),
+      );
+  }
   if (scope.prompt && prompt) sections.push("## Master Prompt\n" + prompt);
   if (scope.links) {
     const links = [...detail.links, ...detail.repositories, ...detail.releases].filter((l) =>

@@ -231,6 +231,8 @@ import XCTest
         model.selected = nil
         try await inspect(MainWindow(), model, size: compact, dark: true, title: "List")
         try await inspect(MainWindow(), model, size: wide, dark: false, title: "Table")
+        try await inspect(ProjectLibrary(), model, size: .init(width: 316, height: 530),
+                          dark: false, title: "Split List")
         model.destination = .home
         model.recent = examples
         model.favorites = examples.filter(\.project.favorite)
@@ -242,8 +244,12 @@ import XCTest
         model.selected = detail.id
         model.tab = .releases
         try await inspect(MainWindow(), model, size: wide, dark: false, title: "Queue")
-        model.queueChannel = "GitHub"
-        model.queueVisibility = "Private"
+        model.queueFilters = QueueFilters(
+            query: "1.2",
+            channel: "GitHub",
+            visibility: "Private",
+            state: "Upcoming"
+        )
         try await inspect(ProjectLibrary(), model, size: .init(width: 316, height: 530),
                           dark: false, title: "Filtered Queue")
         model.destination = .home
