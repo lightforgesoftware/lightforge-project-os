@@ -1,0 +1,18 @@
+import { Brand } from "@/components/brand";
+import Link from "next/link";
+import { ArrowLeft } from "lucide-react";
+
+export default function NotFound() {
+  return (
+    <main className="center">
+      <section className="auth">
+        <Brand />
+        <h1>Page Not Found</h1>
+        <p>Check the link or open your workspace to find the project.</p>
+        <Link href="/" className="line">
+          <ArrowLeft /> Return Home
+        </Link>
+      </section>
+    </main>
+  );
+}
