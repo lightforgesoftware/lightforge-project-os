@@ -35,6 +35,8 @@ Lightforge Project OS is a self-hosted workspace for software, research and publ
 
 ## Quick Start
 
+> **Upgrading from 0.1.0?** Apply [migration 006](supabase/migrations/20261221000600_write_confirmation.sql) before updating either client. It lets the app confirm a save if the response was lost. For local development, `pnpm db:start` applies pending migrations. For hosted databases, follow the [production guide](docs/PRODUCTION.md).
+
 The reference development environment uses Apple silicon, Node 22.24.0, pnpm 9.15.9, PostgreSQL 17 command-line tools on your PATH and Xcode 27 for the Mac app. The web app can run independently. The pinned Supabase CLI runs the local backend. See [setup and prerequisites](docs/SETUP.md) for details.
 
 ```sh
@@ -95,4 +97,4 @@ Use your own Supabase project for real work. Follow [production operations](docs
 
 ## License
 
-Lightforge Software maintains this edition of [Project OS](https://github.com/kmahoski/project-os/tree/v0.1.0). The source is available under the [MIT License](LICENSE). The Lightforge name and sun mark identify Lightforge Software LLC. See the notices for [Lucide](docs/LUCIDE-LICENSE.txt) and [Geist](apps/web/public/licenses/geist.txt).
+Lightforge Software maintains this edition of [Project OS](https://github.com/kmahoski/project-os). The source is available under the [MIT License](LICENSE). The Lightforge name and sun mark identify Lightforge Software LLC. See the notices for [Lucide](docs/LUCIDE-LICENSE.txt) and [Geist](apps/web/public/licenses/geist.txt).
