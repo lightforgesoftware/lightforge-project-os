@@ -1,11 +1,22 @@
-import { canRecover, changed, hasUnsavedWork, startDraft, rebase, recoverDraft } from "../lib/edit";
+import {
+  reviewFields,
+  canRecover,
+  changed,
+  hasUnsavedWork,
+  startDraft,
+  rebase,
+  recoverDraft,
+} from "../lib/edit";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import {
   containsCredential,
   emptyQueueFilters,
-  filterQueue,
+  queueResults,
+  repositoryLink,
+  type ReleaseWindow,
+  searchFilters,
   publication,
   dateLabel,
   eventDay,
@@ -33,6 +44,37 @@ const fixture = (name: string) =>
 const record: Detail = fixture("detail");
 const prompt: PromptVersion = fixture("prompt");
 
+test("field choices expire on a new revision or edit and compare against the confirmed write", () => {
+  const original = startDraft("projects", { item: record.project });
+  const prior = { ...original.values, next_action: "Committed action", client: "Committed client" };
+  const draft = {
+    ...original,
+    pending: { request: "earlier", values: prior },
+    values: { ...prior, next_action: null, name: "My name" },
+  };
+  const saved = { ...prior, next_action: "Revised action", name: "New shared name", client: "New client" };
+  const version = draft.expected + 2;
+  const choices = {
+    next_action: { revision: version, local: null },
+    client: { revision: version, local: prior.client },
+  };
+  const fields = reviewFields(draft, saved, true);
+  assert.deepEqual(
+    fields
+      .filter((f) => f.overlap)
+      .map((f) => f.key)
+      .sort(),
+    ["name", "next_action"],
+  );
+  assert.deepEqual(changed(rebase(draft, saved, version, true, true, choices)), [["name", "My name"]]);
+  assert.equal(rebase(draft, saved, version + 1, true, true, choices).values.next_action, null);
+  const revised = { ...draft, values: { ...draft.values, next_action: "Updated after review" } };
+  assert.equal(
+    rebase(revised, saved, version, true, true, choices).values.next_action,
+    "Updated after review",
+  );
+  assert.equal(rebase(draft, saved, version, false, true, choices).values.name, saved.name);
+});
 test("reads the shared schema without date or prompt conversion", () => {
   assert.equal(prompt.project_id, record.project.id);
   assert.equal(record.prompts[0].id, prompt.id);
@@ -59,20 +101,37 @@ test("release search combines metadata, filters and local days without indexing 
     state: "Ready",
   };
   const day = "2024-03-10";
-  const count = (state: string, date = day, release = item) =>
-    filterQueue([release], { ...filters, state }, date).length;
-  assert.equal(count("Ready"), 1);
-  assert.equal(count("Due Today"), 1);
+  const count = (window: ReleaseWindow, date = day, release = item) =>
+    queueResults([release], { ...filters, state: "", window }, date).rows.length;
+  assert.equal(queueResults([item], { ...filters, window: "All dates" }, day).rows.length, 1);
+  assert.equal(count("Today"), 1);
   assert.equal(count("Overdue"), 0);
   assert.equal(count("Overdue", "2024-03-11"), 1);
+  assert.equal(count("Next 7 days", "2024-03-04"), 1);
+  assert.equal(count("Next 7 days", "2024-03-03"), 0);
+  assert.equal(count("Next 7 days", "2024-12-29", { ...item, planned_date: "2025-01-04" }), 1);
+  assert.equal(count("Next 7 days", "2024-02-24", { ...item, planned_date: "2024-03-02" }), 0);
   for (const state of ["Live", "Retired"] as const) {
     assert.equal(count("Overdue", "2024-03-11", { ...item, state }), 0);
+    assert.equal(count("Next 7 days", day, { ...item, state }), 0);
   }
   const undated = { ...item, state: "Planned" as const, planned_date: null };
-  assert.equal(count("Unscheduled", day, undated), 1);
+  assert.equal(count("Undated", day, undated), 1);
   assert.equal(count("Overdue", day, undated), 0);
-  assert.deepEqual(filterQueue([item], { ...emptyQueueFilters, query: "hidden" }), []);
-  assert.deepEqual(filterQueue([item], { ...emptyQueueFilters, visibility: "Public" }), []);
+  const later = { ...undated, planned_date: "2024-03-11" };
+  const result = queueResults([undated, later, item], { ...emptyQueueFilters, window: "Upcoming" }, day);
+  assert.deepEqual(result.rows, [item, later, undated]);
+  assert.equal(result.counts["Next 7 days"], 2);
+  assert.equal(result.counts.Undated, 1);
+  assert.equal(queueResults([undated], { ...filters, window: "Undated" }, day).rows.length, 0);
+  assert.equal(repositoryLink(item), "Repository link");
+  assert.equal(repositoryLink({ ...item, repository_visibility: "Private" }), "Private repository");
+  assert.equal(
+    repositoryLink({ ...item, url: "https://example.org/release", repository_visibility: "Private" }),
+    undefined,
+  );
+  assert.deepEqual(queueResults([item], { ...emptyQueueFilters, query: "hidden" }).rows, []);
+  assert.deepEqual(queueResults([item], { ...emptyQueueFilters, visibility: "Public" }).rows, []);
 });
 test("handoff is explicit, editable text, independent of exact prompt copy", () => {
   const result = handoff(record, privateDefaults, prompt.body);
@@ -178,6 +237,15 @@ test("direct route and idempotency envelope", () => {
   assert.equal(w.p_project_id, null);
   assert.equal(w.p_expected, 4);
   assert.deepEqual(JSON.parse(JSON.stringify(w)), w);
+});
+
+test("new searches match all words without changing legacy saved views", () => {
+  const fresh = searchFilters("  One   C++ ");
+  assert.equal(fresh.words, true);
+  const phrase = searchFilters("One Two Three", { query: "One Two", deep: true });
+  assert.deepEqual(phrase, { query: "One Two Three", deep: true });
+  assert.deepEqual(searchFilters("One", fresh), { query: "One" });
+  assert.equal(searchFilters("One Two", { query: "One " }).words, true);
 });
 
 test("credential detection checks nested fields without blocking placeholders", () => {
