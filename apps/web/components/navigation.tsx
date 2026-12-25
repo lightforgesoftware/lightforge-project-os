@@ -314,7 +314,7 @@ export function Palette({
             aria-label="Search Commands"
             placeholder={
               all
-                ? "Find a project, release or command…"
+                ? "Find a project or command"
                 : "Search " + (scope === "Views" ? "saved views" : scope.toLowerCase()) + "…"
             }
             value={query}
