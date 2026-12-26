@@ -89,14 +89,24 @@
   margin-top: 24px;
   width: 184px;
   aspect-ratio: 7.44;
-  background: url("/brand/lightforge-lockup-light.svg") left center/contain no-repeat;
+  background: var(--company-image, url("/brand/lightforge-lockup-light.svg")) left center/contain no-repeat;
 }
 :root[data-theme="dark"] .company-logo {
-  background-image: url("/brand/lightforge-lockup-dark.svg");
+  --company-image: url("/brand/lightforge-lockup-dark.svg");
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .company-logo {
-    background-image: url("/brand/lightforge-lockup-dark.svg");
+    --company-image: url("/brand/lightforge-lockup-dark.svg");
+  }
+}
+@media (forced-colors: active) {
+  /* Both SVG silhouettes should follow the system text color. */
+  .mark,
+  .company-logo {
+    background: CanvasText;
+  }
+  .company-logo {
+    mask: url("/brand/lightforge-lockup-light.svg") left center/contain no-repeat;
   }
 }
 .password-field {
