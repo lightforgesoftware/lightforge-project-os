@@ -1,10 +1,12 @@
 import { Brand } from "@/components/brand";
+import { PageTitle } from "@/components/page-title";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 
 export default function NotFound() {
   return (
     <main className="center">
+      <PageTitle missing />
       <section className="auth">
         <Brand />
         <h1>Page Not Found</h1>
