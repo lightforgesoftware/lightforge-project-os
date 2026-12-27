@@ -224,6 +224,7 @@ private struct WorkspaceSidebar: View {
         }
         .listStyle(.sidebar)
         .accessibilityIdentifier("WorkspaceSidebar")
+        .accessibilityLabel("Workspace navigation")
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 9) {
