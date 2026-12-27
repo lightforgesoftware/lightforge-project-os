@@ -61,7 +61,48 @@ test("accessible workspace, editors, menus and a compact dark layout", async ({ 
   await button(page, "Filters").click();
   await expect(field(page, "Find a filter")).toBeFocused();
   await check(page, "Filters");
-  await button(page, "Done").click();
+  const menu = page.locator(".filter-menu");
+  await field(menu, "Today").check();
+  await field(menu, "Overdue").check();
+  await button(menu, "Done").click();
+  const chips = page.getByRole("group", { name: "Active filters" });
+  const today = button(chips, "Remove filter · Target Date · Today");
+  await today.focus();
+  await today.press("Enter");
+  const other = button(chips, "Remove filter · Target Date · Overdue");
+  await expect(other).toBeFocused();
+  await other.press("Space");
+  await expect(button(page, "Filters")).toBeFocused();
+  // Move directly to a filter before the popover's delayed focus restoration.
+  await button(page, "Filters").click();
+  await field(menu, "Today").check();
+  await field(menu, "Overdue").check();
+  await button(menu, "Done").evaluate(async (done: HTMLButtonElement) => {
+    done.focus();
+    done.click();
+    await Promise.resolve();
+    const first = document.querySelector<HTMLButtonElement>('[data-filter][aria-label$="· Today"]');
+    if (!first) throw new Error("Expected an active Today filter");
+    first.focus();
+    first.click();
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+  });
+  await expect(today).toHaveCount(0);
+  await expect(other).toBeFocused();
+  await other.press("Space");
+  await expect(button(page, "Filters")).toBeFocused();
+  await button(page, "Filters").click();
+  await field(page, "Find a filter").press("Escape");
+  await expect(button(page, "Filters")).toBeFocused();
+  const sort = field(page, "Sort by");
+  await expect(sort).toHaveAccessibleDescription("Sorted by Activity, descending.");
+  await sort.selectOption("target");
+  await expect(sort).toHaveAccessibleDescription("Sorted by Target Date, ascending.");
+  await expect(button(page, "Sort Descending")).toHaveAccessibleDescription(
+    "Sorted by Target Date, ascending.",
+  );
   await navigate(page, "Settings");
   await button(page, "Dark").click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");

@@ -37,6 +37,13 @@ targets:
     platform: macOS
     sources:
       - path: ProjectOS
+    preBuildScripts:
+      - name: Validate client settings
+        script: /bin/bash "$SCRIPT_INPUT_FILE_0"
+        inputFiles:
+          - "$(SRCROOT)/../../scripts/check-client-settings.sh"
+        showEnvVars: false
+        basedOnDependencyAnalysis: false
     configFiles:
       Debug: Config/Debug.xcconfig
       Testing: Config/Debug.xcconfig
